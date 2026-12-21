@@ -9,6 +9,24 @@ from urllib.request import Request, urlopen
 BASE = "http://127.0.0.1:" + os.getenv("HOST_PORT", "8080")
 
 
+def wait_for_api():
+    # Compose can report a running container before the MinIO bucket is ready.
+    deadline = time.monotonic() + 20
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            with urlopen(BASE + "/api/users", timeout=min(1, remaining)) as response:
+                if response.status == 200 and isinstance(json.load(response), list):
+                    return
+                raise AssertionError(f"Unexpected response from {BASE}/api/users")
+        except HTTPError as exc:
+            if exc.code < 500:
+                raise
+        except OSError:
+            pass
+        time.sleep(0.1)
+    raise TimeoutError(f"API at {BASE} did not become ready within 20 seconds")
+
+
 def call(method, path, status, payload=None):
     data = json.dumps(payload).encode() if payload is not None else None
     req = Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"})
@@ -41,6 +59,7 @@ def check_delivery(url, action, uid):
 
 
 def main():
+    wait_for_api()
     alice = {"name": "Alice", "email": "alice@example.org"}
     call("POST", "/api/users", 400, {"name": "Alice", "email": "invalid"})
     created, first = call("POST", "/api/users", 201, alice)
