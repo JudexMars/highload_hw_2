@@ -1,5 +1,5 @@
-elapsed 3.779 s   clock correction -106.904 ms
-elapsed 13.882 s   clock correction -102.595 ms
-elapsed 23.983 s   clock correction -105.486 ms
-elapsed 34.090 s   clock correction -102.830 ms
-Wall-clock adjustments over 1 ms in 35 seconds: 4
+elapsed 24.615 s   clock correction -175.923 ms
+elapsed 34.731 s   clock correction -115.675 ms
+elapsed 44.896 s   clock correction -163.341 ms
+elapsed 55.048 s   clock correction -150.538 ms
+Wall-clock adjustments over 1 ms in 60 seconds: 4

@@ -33,10 +33,17 @@ func run() error {
 		return fmt.Errorf("connect to MinIO: %w", err)
 	}
 	registry := prometheus.NewRegistry()
-	events := utils.StartEvents(mailbox.Send, registry)
+	queue := services.StartNotificationQueue(mailbox.Send, registry)
+	defer func() {
+		drain, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if err := queue.Close(drain); err != nil {
+			log.Printf("notification drain: %v", err)
+		}
+	}()
 	server := &http.Server{
 		Addr:              ":8080",
-		Handler:           handlers.NewRouter(events, mailbox, registry),
+		Handler:           handlers.NewRouter(services.NewUserService(queue), mailbox, registry),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -49,20 +56,21 @@ func run() error {
 	default:
 		return fmt.Errorf("invalid LIMIT_SCOPE %q", scope)
 	}
-	fatal := make(chan error, 1)
-	go func() { fatal <- server.ListenAndServe() }()
+	serverErr := make(chan error, 1)
+	go func() { serverErr <- server.ListenAndServe() }()
 	select {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
+			_ = server.Close()
 			return err
 		}
-	case err := <-fatal:
+	case err := <-serverErr:
 		if !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
 	}
-	events.Close()
+
 	return nil
 }

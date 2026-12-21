@@ -2,8 +2,11 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,25 +20,53 @@ import (
 )
 
 type API struct {
-	users   *services.Users
-	events  *utils.Events
+	users   *services.UserService
 	mailbox *services.Mailbox
 }
 
-func NewRouter(events *utils.Events, mailbox *services.Mailbox, registry *prometheus.Registry) http.Handler {
-	api := &API{services.NewUsers(), events, mailbox}
-	r := mux.NewRouter()
-	for _, path := range []string{"/api/users", "/users"} {
-		r.HandleFunc(path, api.list).Methods(http.MethodGet)
-		r.HandleFunc(path, api.create).Methods(http.MethodPost)
-		r.HandleFunc(path+"/{id}", api.item).Methods(http.MethodGet, http.MethodPut, http.MethodDelete)
+func NewRouter(users *services.UserService, mailbox *services.Mailbox, registry *prometheus.Registry) http.Handler {
+	api := &API{users: users, mailbox: mailbox}
+	r := mux.NewRouter().SkipClean(true)
+	observe := metrics.Middleware(registry)
+	limit := utils.RateLimit()
+	protect := func(h http.Handler) http.Handler { return observe(limit(h)) }
+	// Use one Mux route per path, including method mismatches, so the route
+	// template is available for latency and error metrics on 405s as well.
+	register := func(path string, methods map[string]http.HandlerFunc) {
+		allowed := strings.Join(slices.Sorted(maps.Keys(methods)), ", ")
+		fallback := protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Allow", allowed)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}))
+		for method, handler := range methods {
+			if path != "/metrics" || method != http.MethodGet {
+				methods[method] = protect(handler).ServeHTTP
+			}
+		}
+		r.HandleFunc(path, func(w http.ResponseWriter, req *http.Request) {
+			if handler := methods[req.Method]; handler != nil {
+				handler(w, req)
+				return
+			}
+			fallback.ServeHTTP(w, req)
+		})
 	}
-	r.HandleFunc("/api/notifications/{event}", api.read).Methods(http.MethodGet)
-	r.Use(metrics.Middleware(registry), utils.RateLimit())
-	root := http.NewServeMux()
-	root.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
-	root.Handle("/", r)
-	return root
+	for _, path := range []string{"/api/users", "/users"} {
+		register(path, map[string]http.HandlerFunc{
+			http.MethodGet:  api.list,
+			http.MethodPost: api.create,
+		})
+		register(path+"/{id}", map[string]http.HandlerFunc{
+			http.MethodGet:    withUserID(api.getUser),
+			http.MethodPut:    withUserID(api.updateUser),
+			http.MethodDelete: withUserID(api.deleteUser),
+		})
+	}
+	register("/api/notifications/{event}", map[string]http.HandlerFunc{http.MethodGet: api.getNotification})
+	scrape := promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
+	register("/metrics", map[string]http.HandlerFunc{http.MethodGet: scrape.ServeHTTP})
+	r.NotFoundHandler = protect(http.NotFoundHandler())
+	return r
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -44,22 +75,46 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-func decodeUser(w http.ResponseWriter, r *http.Request) (models.User, bool) {
+func decodeUser(w http.ResponseWriter, r *http.Request, id int) (models.User, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	var u models.User
-	if dec.Decode(&u) != nil || dec.Decode(new(any)) != io.EOF {
-		http.Error(w, "expected a single user object up to 8 KiB", http.StatusBadRequest)
-		return u, false
+	var input struct {
+		ID    json.RawMessage `json:"id"`
+		Name  string          `json:"name"`
+		Email string          `json:"email"`
 	}
-	u.Name = strings.TrimSpace(u.Name)
-	u.Email = strings.TrimSpace(u.Email)
+	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF {
+		http.Error(w, "expected a single user object up to 8 KiB", http.StatusBadRequest)
+		return models.User{}, false
+	}
+	if input.ID != nil {
+		var supplied int
+		if id == 0 || json.Unmarshal(input.ID, &supplied) != nil || supplied != id {
+			http.Error(w, "omit id on create or match the existing path id on update", http.StatusBadRequest)
+			return models.User{}, false
+		}
+	}
+	u := models.User{ID: id, Name: strings.TrimSpace(input.Name), Email: strings.TrimSpace(input.Email)}
 	if !u.Valid() {
 		http.Error(w, "expected a name (1-100 characters) and a valid email address", http.StatusBadRequest)
-		return u, false
+		return models.User{}, false
 	}
 	return u, true
+}
+
+func writeMutationResult(w http.ResponseWriter, eventID string, err error) bool {
+	if errors.Is(err, services.ErrUserNotFound) {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return false
+	}
+	if err != nil {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "notification queue unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	w.Header().Set("X-Notification-URL", "/api/notifications/"+eventID)
+	return true
 }
 
 func (a *API) list(w http.ResponseWriter, _ *http.Request) {
@@ -67,53 +122,51 @@ func (a *API) list(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (a *API) create(w http.ResponseWriter, r *http.Request) {
-	u, ok := decodeUser(w, r)
+	u, ok := decodeUser(w, r, 0)
 	if !ok {
 		return
 	}
-	if u.ID != 0 {
-		http.Error(w, "id is assigned by the server", http.StatusBadRequest)
-		return
+	user, eventID, err := a.users.Create(u)
+	if writeMutationResult(w, eventID, err) {
+		w.Header().Set("Location", "/api/users/"+strconv.Itoa(user.ID))
+		writeJSON(w, http.StatusCreated, user)
 	}
-	u = a.users.Create(u)
-	w.Header().Set("Location", "/api/users/"+strconv.Itoa(u.ID))
-	a.notify(w, "CREATE", u.ID)
-	writeJSON(w, http.StatusCreated, u)
 }
 
-func (a *API) item(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(mux.Vars(r)["id"])
-	if err != nil || id <= 0 {
-		http.Error(w, "expected a positive user id", http.StatusBadRequest)
+func withUserID(next func(http.ResponseWriter, *http.Request, int)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.Atoi(mux.Vars(r)["id"])
+		if err != nil || id <= 0 {
+			http.Error(w, "expected a positive user id", http.StatusBadRequest)
+			return
+		}
+		next(w, r, id)
+	}
+}
+
+func (a *API) getUser(w http.ResponseWriter, _ *http.Request, id int) {
+	user, ok := a.users.Get(id)
+	if !ok {
+		http.Error(w, "user not found", http.StatusNotFound)
 		return
 	}
-	switch r.Method {
-	case http.MethodGet:
-		if user, ok := a.users.Get(id); ok {
-			writeJSON(w, http.StatusOK, user)
-			return
-		}
-	case http.MethodPut:
-		u, ok := decodeUser(w, r)
-		if !ok {
-			return
-		}
-		if u.ID != 0 && u.ID != id {
-			http.Error(w, "id conflicts with path", http.StatusBadRequest)
-			return
-		}
-		u.ID = id
-		if a.users.Update(u) {
-			a.notify(w, "UPDATE", id)
-			writeJSON(w, http.StatusOK, u)
-			return
-		}
-	case http.MethodDelete:
-		if a.users.Delete(id) {
-			a.notify(w, "DELETE", id)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (a *API) updateUser(w http.ResponseWriter, r *http.Request, id int) {
+	u, ok := decodeUser(w, r, id)
+	if !ok {
+		return
 	}
-	http.Error(w, "user not found", http.StatusNotFound)
+	eventID, err := a.users.Update(u)
+	if writeMutationResult(w, eventID, err) {
+		writeJSON(w, http.StatusOK, u)
+	}
+}
+
+func (a *API) deleteUser(w http.ResponseWriter, _ *http.Request, id int) {
+	eventID, err := a.users.Delete(id)
+	if writeMutationResult(w, eventID, err) {
+		w.WriteHeader(http.StatusNoContent)
+	}
 }

@@ -2,65 +2,105 @@ package services
 
 import (
 	"cmp"
+	"errors"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/JudexMars/highload_hw_2/models"
+	"github.com/google/uuid"
 )
 
-type Users struct {
-	mu      sync.RWMutex
-	nextID  int
-	entries map[int]models.User
+var (
+	ErrQueueUnavailable = errors.New("notification queue unavailable")
+	ErrUserNotFound     = errors.New("user not found")
+)
+
+// UserService holds mu across the change to the store and the enqueue.
+type UserService struct {
+	mu    sync.RWMutex
+	store UserStore
+	queue *NotificationQueue
 }
 
-func NewUsers() *Users {
-	return &Users{entries: make(map[int]models.User)}
+func NewUserService(queue *NotificationQueue) *UserService {
+	return &UserService{store: UserStore{entries: make(map[int]models.User)}, queue: queue}
 }
 
-func (s *Users) All() []models.User {
+func (s *UserService) All() []models.User {
 	s.mu.RLock()
-	users := make([]models.User, 0, len(s.entries))
-	for _, u := range s.entries {
-		users = append(users, u)
-	}
+	users := s.store.snapshot()
 	s.mu.RUnlock()
 	slices.SortFunc(users, func(a, b models.User) int { return cmp.Compare(a.ID, b.ID) })
 	return users
 }
 
-func (s *Users) Get(id int) (models.User, bool) {
+func (s *UserService) Get(id int) (models.User, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	u, found := s.entries[id]
-	return u, found
+	return s.store.get(id)
 }
 
-func (s *Users) Create(user models.User) models.User {
+func (s *UserService) Create(user models.User) (models.User, string, error) {
+	return s.commit("CREATE", user)
+}
+
+func (s *UserService) Update(user models.User) (string, error) {
+	_, eventID, err := s.commit("UPDATE", user)
+	return eventID, err
+}
+
+func (s *UserService) Delete(id int) (string, error) {
+	_, eventID, err := s.commit("DELETE", models.User{ID: id})
+	return eventID, err
+}
+
+func (s *UserService) commit(action string, user models.User) (models.User, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.nextID++
-	user.ID = s.nextID
-	s.entries[user.ID] = user
+	if action != "CREATE" {
+		if _, ok := s.store.get(user.ID); !ok {
+			return models.User{}, "", ErrUserNotFound
+		}
+	}
+	publish, ok := s.queue.reserve()
+	if !ok {
+		return models.User{}, "", ErrQueueUnavailable
+	}
+	user = s.store.apply(action, user)
+	event := models.Notification{ID: uuid.NewString(), UserID: user.ID, Action: action, CreatedAt: time.Now().UTC()}
+	publish(event)
+	return user, event.ID, nil
+}
+
+// UserStore is accessed only under the service lock.
+type UserStore struct {
+	nextID  int
+	entries map[int]models.User
+}
+
+func (s *UserStore) get(id int) (models.User, bool) {
+	user, found := s.entries[id]
+	return user, found
+}
+
+func (s *UserStore) snapshot() []models.User {
+	users := make([]models.User, 0, len(s.entries))
+	for _, u := range s.entries {
+		users = append(users, u)
+	}
+	return users
+}
+
+func (s *UserStore) apply(action string, user models.User) models.User {
+	if action == "CREATE" {
+		s.nextID++
+		user.ID = s.nextID
+	}
+	if action == "DELETE" {
+		delete(s.entries, user.ID)
+	} else {
+		s.entries[user.ID] = user
+	}
 	return user
-}
-
-func (s *Users) Update(user models.User) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.entries[user.ID]; !ok {
-		return false
-	}
-	s.entries[user.ID] = user
-	return true
-}
-
-func (s *Users) Delete(id int) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.entries[id]; !ok {
-		return false
-	}
-	delete(s.entries, id)
-	return true
 }

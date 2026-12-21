@@ -20,7 +20,7 @@ services:
     environment:
       <<: *storage
       MINIO_ENDPOINT: minio:9000
-      LIMIT_SCOPE: ${LIMIT_SCOPE:-connection}
+      LIMIT_SCOPE: ${LIMIT_SCOPE:-global}
     depends_on:
       minio:
         condition: service_healthy

@@ -2,3 +2,4 @@
 .env
 /highload_hw_2
 *.test
+__pycache__/

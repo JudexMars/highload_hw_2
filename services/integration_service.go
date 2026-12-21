@@ -15,7 +15,7 @@ import (
 
 const bucket = "notifications"
 
-var ErrMissing = errors.New("notification not found")
+var ErrNotificationNotFound = errors.New("notification not found")
 
 type Mailbox struct {
 	client *minio.Client
@@ -63,7 +63,7 @@ func (m *Mailbox) Read(ctx context.Context, id string) (models.Notification, err
 	data, err := io.ReadAll(io.LimitReader(obj, 4096))
 	if err != nil {
 		if minio.ToErrorResponse(err).Code == "NoSuchKey" {
-			return event, ErrMissing
+			return event, ErrNotificationNotFound
 		}
 		return event, err
 	}

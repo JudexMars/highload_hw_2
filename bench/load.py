@@ -20,8 +20,10 @@ def command(*args):
 def http_counters():
     with urlopen(BASE + "/metrics", timeout=5) as response:
         metrics = response.read().decode()
-    pattern = r'^http_requests_total\{code="(\d+)",endpoint="/api/users",method="GET"\} (.*)$'
-    return {code: int(float(n)) for code, n in re.findall(pattern, metrics, re.MULTILINE)}
+    pattern = (r'^(http_requests_total|http_request_duration_seconds_sum)'
+               r'\{code="(\d+)",endpoint="/api/users",method="GET"\} (.*)$')
+    return {(metric, code): float(value)
+            for metric, code, value in re.findall(pattern, metrics, re.MULTILINE)}
 
 
 def main():
@@ -38,8 +40,14 @@ def main():
     time.sleep(0.5)
     after = http_counters()
     print("GET /api/users  |  Prometheus counter deltas")
-    for code, count in sorted(after.items()):
-        print(f"HTTP {code}  {count - before.get(code, 0)}")
+    for metric, code in sorted(after):
+        if metric != "http_requests_total":
+            continue
+        count = int(after[metric, code] - before.get((metric, code), 0))
+        if count:
+            duration = ("http_request_duration_seconds_sum", code)
+            elapsed = after[duration] - before.get(duration, 0)
+            print(f"HTTP {code}  {count}  server avg {elapsed * 1000 / count:.4f} ms")
 
 
 if __name__ == "__main__":

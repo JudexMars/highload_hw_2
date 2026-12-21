@@ -22,8 +22,8 @@ func (u User) Valid() bool {
 }
 
 type Notification struct {
-	ID      string    `json:"event_id"`
-	Action  string    `json:"action"`
-	UserID  int       `json:"user_id"`
-	Created time.Time `json:"created_at"`
+	ID        string    `json:"event_id"`
+	Action    string    `json:"action"`
+	UserID    int       `json:"user_id"`
+	CreatedAt time.Time `json:"created_at"`
 }

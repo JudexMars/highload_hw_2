@@ -1,0 +1,18 @@
+Local Docker Compose | mixed GET + PUT | 200 updates per phase
+
+normal | user_id=3 | one reader and one writer
+GET 200=400 | PUT 200=200 503=0 | 0.999 s
+Last committed=version-200 | ordered audit entries=200
+MinIO objects checked=200 | sent=200 failed=0
+
+paused | user_id=4 | one reader and one writer
+GET 200=400 | PUT 200=128 503=72 | 0.999 s
+Last committed=version-128 | ordered audit entries=128
+MinIO objects checked=128 | sent=128 failed=0
+
+shutdown | user_id=5 | one reader and one writer
+GET 200=400 | PUT 200=128 503=72 | 1.001 s
+Last committed=version-128 | ordered audit entries=128
+SIGTERM to exit=8.24 s | exit code=0 | failed delivery=128
+
+PASS  Audit order, committed state and delivery outcomes match accepted updates

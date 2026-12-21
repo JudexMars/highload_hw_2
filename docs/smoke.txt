@@ -5,7 +5,7 @@ PUT /api/users/1 200 {"id":1,"name":"Alicia","email":"alice@example.org"}
 GET /api/users 200 [{"id":1,"name":"Alicia","email":"alice@example.org"}]
 DELETE /api/users/1 204
 GET /api/users/1 404 user not found
-MinIO GET 55584bea-2550-4555-aff5-9f649565d21e.json -> CREATE user_id=1
-MinIO GET 92ab520e-2579-4b51-b0a4-5337a86f8180.json -> UPDATE user_id=1
-MinIO GET a6332bc5-53ff-4639-bf76-f609a021c73c.json -> DELETE user_id=1
+MinIO GET e69f6c79-443a-4e18-9163-6c2ea9358dbd.json -> CREATE user_id=1
+MinIO GET d04fb486-1992-41e1-9dce-e610f427d14d.json -> UPDATE user_id=1
+MinIO GET c8e9964e-7a2a-4464-a6c2-b9cb53f220aa.json -> DELETE user_id=1
 PASS  CRUD, invalid input, notification IDs and actions

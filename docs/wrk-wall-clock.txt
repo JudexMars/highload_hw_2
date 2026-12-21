@@ -1,17 +1,17 @@
 $ docker compose ps --format '{{.Service}} {{.Image}} {{.Status}}'
-api highload-hw2-api Up 15 seconds
-minio bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c Up 3 minutes (healthy)
+api highload-hw2-api Up Less than a second
+minio bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c Up 13 minutes (healthy)
 LIMIT_SCOPE=connection
 GET /api/users before wrk: [{"id":2,"name":"Ada","email":"ada@example.org"}]
 $ docker compose run --rm -T --no-deps wrk -t12 -c500 -d60s http://localhost:8080/api/users
 Running 1m test @ http://localhost:8080/api/users
   12 threads and 500 connections
   Thread Stats   Avg      Stdev     Max   +/- Stdev
-    Latency     6.21ms    7.48ms 136.71ms   89.54%
-    Req/Sec     8.55k     3.12k   36.93k    81.48%
-  6176979 requests in 0.99m, 0.91GB read
-  Socket errors: connect 0, read 0, write 0, timeout 2460
-Requests/sec: 103727.17
-Transfer/sec:     15.63MB
+    Latency     5.74ms    7.49ms 162.29ms   91.67%
+    Req/Sec     9.30k     3.32k   40.45k    83.36%
+  6704500 requests in 0.99m, 0.99GB read
+  Socket errors: connect 0, read 0, write 0, timeout 1948
+Requests/sec: 112631.51
+Transfer/sec:     16.97MB
 GET /api/users  |  Prometheus counter deltas
-HTTP 200  6177446
+HTTP 200  6704964  server avg 0.0023 ms
