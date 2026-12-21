@@ -1,0 +1,6 @@
+.git
+bench
+docs
+.env
+README.md
+**/*_test.go

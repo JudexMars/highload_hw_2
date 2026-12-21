@@ -1,0 +1,4 @@
+.DS_Store
+.env
+/highload_hw_2
+*.test

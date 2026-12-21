@@ -1,0 +1,39 @@
+name: highload-hw2
+
+x-local-storage: &storage
+  MINIO_ROOT_USER: ${MINIO_ROOT_USER:-hw2-local}
+  MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-local-demo-only}
+
+services:
+  minio:
+    image: bitnamilegacy/minio@sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c
+    environment: *storage
+    volumes:
+      - mailbox:/bitnami/minio/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/minio/health/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  api:
+    build: .
+    environment:
+      <<: *storage
+      MINIO_ENDPOINT: minio:9000
+      LIMIT_SCOPE: ${LIMIT_SCOPE:-connection}
+    depends_on:
+      minio:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${HOST_PORT:-8080}:8080"
+    stop_grace_period: 30s
+  wrk:
+    profiles: ["bench"]
+    image: hw2-wrk
+    build: ./bench
+    network_mode: service:api
+    depends_on: [api]
+    command: ["-t12", "-c500", "-d60s", "http://localhost:8080/api/users"]
+
+volumes:
+  mailbox:
